@@ -62,8 +62,18 @@ def seller_message(specs: Specs, offer: int | None) -> str:
     return text
 
 
+def thumb_url(source: str, source_id: str, image_url: str | None) -> str | None:
+    """Malý náhled. Bazoš ho má na adrese odvozené z čísla inzerátu, Sbazar umí zmenšit na serveru."""
+    if source == "bazos":
+        return f"https://www.bazos.cz/img/1t/{source_id[-3:]}/{source_id}.jpg"
+    if image_url and source == "sbazar":
+        return image_url + "?fl=exf|res,280,280,3|webp,75"
+    return image_url
+
+
 def build_embed(*, source: str, url: str, price_czk: int, specs: Specs,
-                assessment: Assessment, now: datetime | None = None, hot: bool = False) -> dict[str, Any]:
+                assessment: Assessment, now: datetime | None = None, hot: bool = False,
+                thumbnail: str | None = None) -> dict[str, Any]:
     heading, color = _HEADINGS.get(assessment.verdict, (assessment.verdict, 0x95A5A6))
     if hot:
         heading = "🔥 " + heading
@@ -94,7 +104,7 @@ def build_embed(*, source: str, url: str, price_czk: int, specs: Specs,
     if ":" in origin:
         other = origin.split(":", 1)[1]
         lines.append(f"Reference převzatá z {_SOURCE_GENITIVE.get(other, other)}")
-    return {
+    embed = {
         "title": f"{heading}: {specs.model_label()}"[:256],
         "url": url,
         "description": "\n".join(lines),
@@ -104,6 +114,9 @@ def build_embed(*, source: str, url: str, price_czk: int, specs: Specs,
                     "value": f"```{seller_message(specs, offer[0] if offer else None)}```"[:1024]}],
         "footer": {"text": SOURCE_NAMES.get(source, source)},
     }
+    if thumbnail:
+        embed["thumbnail"] = {"url": thumbnail}
+    return embed
 
 
 Opener = Callable[[urllib.request.Request, float], Any]

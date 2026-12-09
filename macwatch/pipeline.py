@@ -16,7 +16,7 @@ from macwatch.db import Database
 from macwatch.geo import Gazetteer, Place, estimate_travel
 from macwatch.market import ReferenceBook, reference_book
 from macwatch.models import Assessment, RawListing, Specs, Verdict
-from macwatch.notify import SOURCE_NAMES, build_embed
+from macwatch.notify import SOURCE_NAMES, build_embed, thumb_url
 from macwatch.parsing import normalize, parse_price_czk, parse_specs, passes_prefilter
 from macwatch.pricing import assess
 from macwatch.sources.base import ListingGone, Source
@@ -63,7 +63,7 @@ def row_to_item(row: sqlite3.Row) -> RawListing:
         price_raw=row["price_raw"], body=row["body"], body_complete=bool(row["body_complete"]),
         fetched_at=datetime.fromisoformat(row["last_seen"]), category=row["category"],
         locality=row["locality"], postal_code=row["postal_code"],
-        reserved=row["status"] == "reserved")
+        reserved=row["status"] == "reserved", image_url=row["image_url"])
 
 
 def needs_check(item: RawListing, price: int | None, specs: Specs, assessment: Assessment, min_price: int) -> bool:
@@ -331,7 +331,10 @@ class Pipeline:
         hot = bool(hot_limit) and (finding.assessment.est_profit_czk or 0) >= hot_limit
         embed = build_embed(source=finding.item.source, url=finding.item.url,
                             price_czk=finding.price_czk or 0, specs=finding.specs,
-                            assessment=finding.assessment, now=self._now(), hot=hot)
+                            assessment=finding.assessment, now=self._now(), hot=hot,
+                            # Discordu původní odkaz, zmenšovací adresa Sbazaru má v URL znak |
+                            thumbnail=finding.item.image_url or thumb_url(
+                                finding.item.source, finding.item.source_id, None))
         if self.notifier.send(embed, "@here 🔥" if hot else None):
             self.db.mark_alerted(finding.item.key, self._now())
             stats.alerts_sent += 1

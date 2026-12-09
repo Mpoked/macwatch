@@ -132,6 +132,7 @@ def extract_json_listings(html):
             'is_sold': bool(item.get('is_sold')),
             'is_pending': bool(item.get('is_pending')),
             'delivery': ','.join(item.get('delivery_types') or []) or None,
+            'image': ((item.get('primary_listing_photo') or {}).get('image') or {}).get('uri'),
         })
     return ads
 
@@ -248,7 +249,7 @@ class fbRssAdMonitor:
             columns = {row[1] for row in conn.execute('PRAGMA table_info(ad_changes)')}
             new_columns = {'original_price': 'TEXT', 'location': 'TEXT', 'first_seen': 'TEXT',
                            'listed_at': 'TEXT', 'is_sold': 'INTEGER', 'is_pending': 'INTEGER',
-                           'delivery': 'TEXT', 'price_amount': 'TEXT'}
+                           'delivery': 'TEXT', 'price_amount': 'TEXT', 'image': 'TEXT'}
             for name, kind in new_columns.items():
                 if name not in columns:
                     conn.execute(f'ALTER TABLE ad_changes ADD COLUMN {name} {kind}')
@@ -485,11 +486,11 @@ class fbRssAdMonitor:
             cursor = conn.execute(
                 '''INSERT OR IGNORE INTO ad_changes
                        (url, ad_id, title, price, original_price, location, first_seen, last_checked,
-                        listed_at, is_sold, is_pending, delivery, price_amount)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                        listed_at, is_sold, is_pending, delivery, price_amount, image)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (ad['url'], ad['ad_id'], ad['title'], ad['price'], ad['original_price'],
                  ad['location'], now, now, ad.get('listed_at'), int(ad.get('is_sold', False)),
-                 int(ad.get('is_pending', False)), ad.get('delivery'), ad.get('price_amount')))
+                 int(ad.get('is_pending', False)), ad.get('delivery'), ad.get('price_amount'), ad.get('image')))
             if cursor.rowcount:
                 new += 1
                 self.logger.info(f"New ad detected: {ad['title']} ({ad['price']})")
@@ -498,11 +499,12 @@ class fbRssAdMonitor:
                     '''UPDATE ad_changes SET title = ?, price = ?, original_price = ?,
                            location = COALESCE(?, location), last_checked = ?,
                            listed_at = COALESCE(?, listed_at), is_sold = ?, is_pending = ?,
-                           delivery = COALESCE(?, delivery), price_amount = ?
+                           delivery = COALESCE(?, delivery), price_amount = ?,
+                           image = COALESCE(?, image)
                        WHERE ad_id = ?''',
                     (ad['title'], ad['price'], ad['original_price'], ad['location'], now,
                      ad.get('listed_at'), int(ad.get('is_sold', False)), int(ad.get('is_pending', False)),
-                     ad.get('delivery'), ad.get('price_amount'), ad['ad_id']))
+                     ad.get('delivery'), ad.get('price_amount'), ad.get('image'), ad['ad_id']))
         conn.commit()
         return new
 
@@ -563,7 +565,7 @@ class fbRssAdMonitor:
                 try:
                     first_seen = parser.parse(row['first_seen'] or row['last_checked'])
                     lines = [f"price: {row['price']}"]
-                    for key in ('price_amount', 'original_price', 'location', 'listed_at', 'delivery'):
+                    for key in ('price_amount', 'original_price', 'location', 'listed_at', 'delivery', 'image'):
                         if row[key]:
                             lines.append(f"{key}: {row[key]}")
                     # starší databáze mají sloupce jako TEXT, kde "0" je neprázdný řetězec

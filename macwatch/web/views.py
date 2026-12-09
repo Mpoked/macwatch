@@ -15,7 +15,7 @@ from macwatch.geo import default_gazetteer
 from macwatch.inventory import COST_KINDS, Inventory, economics
 from macwatch.market import market_overview, price_timeline, reference_book
 from macwatch.models import Assessment, Specs
-from macwatch.notify import seller_message, suggest_offer
+from macwatch.notify import seller_message, suggest_offer, thumb_url
 from macwatch.settings import (
     FIELDS,
     FIELDS_BY_PATH,
@@ -190,16 +190,6 @@ def listing_rows(rows: list[sqlite3.Row], now: datetime, next_url: str) -> list[
     return out
 
 
-def thumb_url(row: sqlite3.Row) -> str | None:
-    """Malý náhled. Bazoš ho má na adrese odvozené z čísla inzerátu, Sbazar umí zmenšit na serveru."""
-    if row["source"] == "bazos":
-        sid = row["source_id"]
-        return f"https://www.bazos.cz/img/1t/{sid[-3:]}/{sid}.jpg"
-    if row["image_url"] and row["source"] == "sbazar":
-        return row["image_url"] + "?fl=exf|res,280,280,3|webp,75"
-    return row["image_url"]
-
-
 def deal_cards(rows: list[sqlite3.Row], now: datetime, next_url: str) -> str:
     """Karty výhodných kusů: fotka, cena a zisk, nabídka, rychlé akce."""
     out = []
@@ -208,7 +198,7 @@ def deal_cards(rows: list[sqlite3.Row], now: datetime, next_url: str) -> str:
         price = r["price_czk"]
         offer = suggest_offer(price, Assessment(r["verdict"], target_czk=r["target_czk"],
                                                 travel_cost_czk=r["travel_cost_czk"])) if price else None
-        thumb = thumb_url(r)
+        thumb = thumb_url(r["source"], r["source_id"], r["image_url"])
         # odkaz na fotku z Facebooku platí jen pár dní, po vypršení ukáže ikonu
         photo = (f'<img src="{e(thumb)}" alt="" loading=lazy referrerpolicy=no-referrer '
                  """onerror="this.outerHTML='<span class=nophoto>💻</span>'">""" if thumb

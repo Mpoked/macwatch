@@ -83,6 +83,7 @@ class ExtractJson(unittest.TestCase):
         self.assertEqual(ad['listed_at'], '2026-09-14T14:36:22+00:00')
         self.assertEqual((ad['is_sold'], ad['is_pending'], ad['delivery']), (False, False, 'IN_PERSON'))
         self.assertTrue(ad['title'].startswith('🍎 MacBook Air 13” M1'))
+        self.assertTrue(ad['image'].startswith('https://scontent.'))
 
     def test_reduced_price(self):
         self.assertEqual(self.ads['1087640027290472']['original_price'], 'CZK9,500')
@@ -134,6 +135,7 @@ class FeedFlags(unittest.TestCase):
             xml = monitor.rss_feed.to_xml(encoding='utf-8')
             self.assertEqual(xml.count('is_pending: true'), 1)
             self.assertNotIn('is_sold: true', xml)
+            self.assertEqual(xml.count('image: https://scontent.'), len(ads))
 
 
 class ReloadConfig(unittest.TestCase):

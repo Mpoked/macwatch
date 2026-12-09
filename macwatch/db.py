@@ -159,11 +159,15 @@ class Database:
                               (status, *key))
 
     def detail_backlog(self, source: str, limit: int) -> list[sqlite3.Row]:
-        """Aktivní inzeráty bez plného textu, které čekají na detail. Nejnovější první."""
+        """Aktivní inzeráty bez plného textu, které čekají na detail. Nejnovější první.
+
+        Neúspěšné se zkoušejí znovu, ale až po nových, ať trvale rozbitý detail nežere rozpočet.
+        """
         return self.conn.execute(
             """SELECT * FROM listings WHERE source = ? AND gone_at IS NULL AND body_complete = 0
-                   AND detail_status IS NULL
-               ORDER BY COALESCE(published_at, first_seen) DESC LIMIT ?""", (source, limit)).fetchall()
+                   AND (detail_status IS NULL OR detail_status = 'error')
+               ORDER BY detail_status IS NOT NULL, COALESCE(published_at, first_seen) DESC LIMIT ?""",
+            (source, limit)).fetchall()
 
     def set_status(self, key: tuple[str, str], status: str | None, published_at: datetime | None,
                    image_url: str | None = None) -> None:

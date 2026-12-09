@@ -11,7 +11,7 @@ pro projekt macwatch. Ověřeno proti stránce Marketplace v září 2026 bez p�
 | 4 | Čeká na natvrdo zapsanou třídu `div.x78zum5...`, která se mění. | Čeká na odkaz `/marketplace/item/`, po 20 s vrátí stránku i tak. |
 | 5 | První kontrola až po `refresh_interval_minutes`. | První kontrola hned po startu. |
 | 6 | `guid` je MD5 z URL. | `guid` je číselné ID inzerátu z Facebooku. |
-| 7 | Titulek a cena slepené v jednom poli, lokalita se zahazuje. | `title` je čistý titulek, `description` má řádky `price:`, `price_amount:`, `original_price:`, `location:`, `listed_at:` (čas vložení na Facebooku), `delivery:`, a jen když platí `is_sold: true` a `is_pending: true`. |
+| 7 | Titulek a cena slepené v jednom poli, lokalita se zahazuje. | `title` je čistý titulek, `description` má řádky `price:`, `price_amount:`, `original_price:`, `location:`, `listed_at:` (čas vložení na Facebooku), `delivery:`, `image:` (odkaz na fotku, platí jen pár dní), a jen když platí `is_sold: true` a `is_pending: true`. |
 | 8 | `/rss` vrací jen položky od posledního dotazu, nepovedené čtení je ztratí. | `/rss` vrací inzeráty viděné za posledních 7 dní, nejnovější první. Duplicity řeší čtenář podle `guid`. |
 | 9 | `pubDate` je vždy prázdné (`local_time` nic nevrací). | `pubDate` je čas prvního spatření. |
 | 10 | Databáze leží v kontejneru a zmizí s ním. | Cesta z `DB_FILE`, výchozí v mountovaném `/app/config`. Chybějící sloupce se doplní. |

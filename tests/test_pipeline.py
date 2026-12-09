@@ -232,6 +232,45 @@ def test_age_limit_zero_means_no_limit(cfg):
     assert "Vloženo před" in notifier.sent[0]["description"]
 
 
+def test_alert_has_photo(cfg):
+    notifier = FakeNotifier()
+    pipeline, db, clock = _clocked(cfg, notifier, NOW)
+    item = dataclasses.replace(rss_item(), published_at=NOW)
+    pipeline.run_source(FakeSource([item]))
+    assert notifier.sent[0]["thumbnail"]["url"].endswith(f"/img/1t/{item.source_id[-3:]}/{item.source_id}.jpg")
+
+
+def test_alert_from_reassessment_keeps_original_photo(cfg):
+    notifier = FakeNotifier()
+    pipeline, db = make(cfg, notifier)
+    photo = "https://d46-a.sdn.cz/d_46/c_img_x/abc.jpeg"
+    item = dataclasses.replace(rss_item(), source="sbazar", image_url=photo)
+    db.insert_listing(item, 5000, NOW)
+    pipeline.reassess_active(set())
+    assert notifier.sent[0]["thumbnail"]["url"] == photo, "z databáze, bez zmenšovací adresy s |"
+
+
+def test_failed_detail_is_retried_after_new_ones(cfg):
+    pipeline, db = make(cfg)
+    for sid, hour in (("new", 20), ("old", 10)):
+        when = NOW.replace(hour=hour)
+        db.insert_listing(dataclasses.replace(rss_item(sid, body=None), published_at=when), 5000, when)
+
+    class FlakySource(FakeSource):
+        def enrich(self, item):
+            if item.source_id == "new" and "new" not in self.enriched:
+                self.enriched.append("new")
+                raise OSError("HTTP 503")
+            return super().enrich(item)
+
+    source = FlakySource([])
+    pipeline.enrich_backlog(source, 1)
+    assert db.get_listing(("bazos", "new"))["detail_status"] == "error"
+    pipeline.enrich_backlog(source, 2)
+    assert source.enriched == ["new", "old", "new"], "chyba se zkusí znovu, ale až po nových"
+    assert db.get_listing(("bazos", "new"))["body_complete"] == 1
+
+
 def test_long_unsold_bargain_is_only_watched_until_price_drops(cfg):
     from datetime import timedelta
     cfg = dataclasses.replace(cfg, pricing=dataclasses.replace(cfg.pricing, alert_max_age_hours=0))
