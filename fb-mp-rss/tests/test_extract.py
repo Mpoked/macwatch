@@ -6,7 +6,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fb_ad_monitor import extract_ads, extract_cards, extract_json_listings, parse_card_texts  # noqa: E402
+from fb_ad_monitor import LOGIN_URL  # noqa: E402
+from fb_ad_monitor import (extract_ads, extract_cards, extract_json_listings, parse_card_texts,  # noqa: E402
+                           parse_cookies)
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'search_uh_newest.html')
 
@@ -46,6 +48,7 @@ class ExtractCards(unittest.TestCase):
 
     def test_reduced_card(self):
         ad = next(a for a in self.ads if a['ad_id'] == '1087640027290472')
+        self.assertTrue(ad.pop('image').startswith('https://scontent'))
         self.assertEqual(ad, {
             'ad_id': '1087640027290472',
             'url': 'https://www.facebook.com/marketplace/item/1087640027290472/',
@@ -83,10 +86,14 @@ class ExtractJson(unittest.TestCase):
         self.assertEqual(ad['listed_at'], '2026-09-14T14:36:22+00:00')
         self.assertEqual((ad['is_sold'], ad['is_pending'], ad['delivery']), (False, False, 'IN_PERSON'))
         self.assertTrue(ad['title'].startswith('🍎 MacBook Air 13” M1'))
-        self.assertTrue(ad['image'].startswith('https://scontent.'))
 
     def test_reduced_price(self):
         self.assertEqual(self.ads['1087640027290472']['original_price'], 'CZK9,500')
+
+    def test_photo_from_json_and_cards(self):
+        self.assertTrue(all(ad['image'].startswith('https://scontent') for ad in self.ads.values()))
+        cards = extract_ads(SCRIPT_RE.sub('', self.html))
+        self.assertTrue(all((ad['image'] or '').startswith('https://scontent') for ad in cards))
 
     def test_same_ids_as_cards(self):
         self.assertEqual(set(self.ads), {c['ad_id'] for c in extract_cards(self.html)})
@@ -135,7 +142,6 @@ class FeedFlags(unittest.TestCase):
             xml = monitor.rss_feed.to_xml(encoding='utf-8')
             self.assertEqual(xml.count('is_pending: true'), 1)
             self.assertNotIn('is_sold: true', xml)
-            self.assertEqual(xml.count('image: https://scontent.'), len(ads))
 
 
 class ReloadConfig(unittest.TestCase):
@@ -155,13 +161,13 @@ class ReloadConfig(unittest.TestCase):
             monitor = fbRssAdMonitor(path)
             self.assertFalse(monitor.reload_config())
             time.sleep(0.01)
-            base.update(refresh_interval_minutes=5, url_filters={"https://b": {"level1": ["macbook"]}})
+            base.update(refresh_interval_minutes=2, url_filters={"https://b": {"level1": ["macbook"]}})
             with open(path, 'w') as f:
                 json.dump(base, f)
             os.utime(path, (time.time() + 5, time.time() + 5))
             self.assertTrue(monitor.reload_config())
             self.assertEqual(monitor.urls_to_monitor, ["https://b"])
-            self.assertEqual(monitor.refresh_interval_minutes, 15)
+            self.assertEqual(monitor.refresh_interval_minutes, 5)
 
             with open(path, 'w') as f:
                 f.write("{rozbitý json")
@@ -170,5 +176,34 @@ class ReloadConfig(unittest.TestCase):
             self.assertEqual(monitor.urls_to_monitor, ["https://b"])
 
 
+class ParseCookies(unittest.TestCase):
+    def test_cookie_editor_json(self):
+        text = ('[{"name": "c_user", "value": "1", "domain": ".facebook.com", "path": "/", "secure": true,'
+                ' "httpOnly": false, "expirationDate": 1790000000.5, "sameSite": "no_restriction"},'
+                ' {"name": "sid", "value": "x", "domain": ".google.com"}]')
+        self.assertEqual(parse_cookies(text), [{
+            'name': 'c_user', 'value': '1', 'domain': '.facebook.com', 'path': '/', 'secure': True,
+            'httpOnly': False, 'expiry': 1790000000, 'sameSite': 'None'}])
+
+    def test_netscape_cookies_txt(self):
+        text = ('# Netscape HTTP Cookie File\n'
+                '.facebook.com\tTRUE\t/\tTRUE\t1790000000\tc_user\t1\n'
+                '#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t0\txs\tabc\n'
+                '.notfacebook.com\tTRUE\t/\tTRUE\t0\tx\ty\n')
+        cookies = parse_cookies(text)
+        self.assertEqual([c['name'] for c in cookies], ['c_user', 'xs'])
+        self.assertEqual(cookies[0]['expiry'], 1790000000)
+        self.assertTrue(cookies[1]['httpOnly'])
+        self.assertNotIn('expiry', cookies[1])
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class LoginUrlTest(unittest.TestCase):
+    def test_dead_sessions_are_recognised(self):
+        for url in ("https://www.facebook.com/login/?next=x", "https://www.facebook.com/checkpoint/1/",
+                    "https://www.facebook.com/marketplace/ineligible/?query=macbook"):
+            self.assertTrue(LOGIN_URL.search(url), url)
+        self.assertFalse(LOGIN_URL.search("https://www.facebook.com/marketplace/1/search/?query=macbook"))

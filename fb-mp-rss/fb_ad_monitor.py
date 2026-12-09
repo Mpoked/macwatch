@@ -24,6 +24,7 @@ import time
 from bs4 import BeautifulSoup
 import PyRSS2Gen
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 from dateutil import parser
 import logging
 from threading import Lock
@@ -53,6 +54,56 @@ COOKIE_DECLINE_LABELS = (
     "Only allow essential cookies",
     "Povolit jen nezbytné soubory cookie",
 )
+# přihlášení vedlejším účtem: cookies exportované z prohlížeče, viz PATCHES.md
+COOKIES_FILE = os.getenv('COOKIES_FILE', '/app/config/cookies.json')
+# přihlášený vidí další výsledky až po odscrollování, nepřihlášený dostane jen přihlašovací okno
+SCROLL_PAGES = int(os.getenv('SCROLL_PAGES', '8'))
+SCROLL_WAIT = float(os.getenv('SCROLL_WAIT', '8'))  # s, jak dlouho čekat na další karty po scrollu
+# login/checkpoint = vypršelé nebo ověřované přihlášení, ineligible = účet přišel o Marketplace
+LOGIN_URL = re.compile(r'/(?:login|checkpoint)\b|/marketplace/ineligible')
+SAME_SITE = {'strict': 'Strict', 'lax': 'Lax', 'none': 'None', 'no_restriction': 'None'}
+
+
+def _is_facebook(domain):
+    return domain.lstrip('.') == 'facebook.com' or domain.endswith('.facebook.com')
+
+
+def parse_cookies(text):
+    """Cookies facebook.com pro Selenium z exportu prohlížeče.
+
+    Umí JSON (Cookie-Editor, vlastní zápis scraperu) i cookies.txt ve formátu Netscape.
+    """
+    text = text.strip()
+    cookies = []
+    if text.startswith('['):
+        for raw in json.loads(text):
+            cookie = {'name': raw['name'], 'value': raw['value'],
+                      'domain': raw.get('domain') or '.facebook.com', 'path': raw.get('path') or '/',
+                      'secure': bool(raw.get('secure', True)), 'httpOnly': bool(raw.get('httpOnly', False))}
+            expiry = raw.get('expiry', raw.get('expirationDate'))
+            if expiry:
+                cookie['expiry'] = int(expiry)
+            same_site = SAME_SITE.get(str(raw.get('sameSite') or '').lower())
+            if same_site:
+                cookie['sameSite'] = same_site
+            cookies.append(cookie)
+    else:
+        for line in text.splitlines():
+            http_only = line.startswith('#HttpOnly_')
+            if http_only:
+                line = line[len('#HttpOnly_'):]
+            elif not line.strip() or line.startswith('#'):
+                continue
+            parts = line.split('\t')
+            if len(parts) != 7:
+                continue
+            domain, _, path, secure, expiry, name, value = parts
+            cookie = {'name': name, 'value': value, 'domain': domain, 'path': path or '/',
+                      'secure': secure.upper() == 'TRUE', 'httpOnly': http_only}
+            if expiry.isdigit() and int(expiry) > 0:
+                cookie['expiry'] = int(expiry)
+            cookies.append(cookie)
+    return [c for c in cookies if _is_facebook(c['domain'])]
 
 
 def parse_card_texts(texts):
@@ -163,6 +214,7 @@ def extract_cards(html):
             continue
         seen.add(ad_id)
         price, original, title, location = parsed
+        img = link.find('img', src=True)
         ads.append({
             'ad_id': ad_id,
             'url': f'https://www.facebook.com/marketplace/item/{ad_id}/',
@@ -170,6 +222,7 @@ def extract_cards(html):
             'price': price,
             'original_price': original,
             'location': location,
+            'image': img['src'] if img else None,
         })
     return ads
 
@@ -187,6 +240,9 @@ class fbRssAdMonitor:
         self.database = os.getenv('DB_FILE', 'fb-rss-feed.db')
         self.local_tz = tzlocal.get_localzone()
         self.driver = None
+        self.cookies_file = COOKIES_FILE
+        # anonymous = bez cookies, ok = přihlášený, expired = cookies jsou, ale Facebook je nevzal
+        self.session = 'anonymous'
 
         self.config_file = json_file
         self.config_mtime = None
@@ -360,7 +416,7 @@ class fbRssAdMonitor:
             self.logger.error(f"Invalid config, keeping previous settings: {e}")
             self.config_mtime = mtime
             return False
-        self.refresh_interval_minutes = max(refresh, 15)
+        self.refresh_interval_minutes = max(refresh, 5)
         self.url_filters = filters
         self.urls_to_monitor = list(filters.keys())
         self.config_mtime = mtime
@@ -415,6 +471,74 @@ class fbRssAdMonitor:
                     self.logger.warning(f"Cookie banner click failed: {e}")
         return False
 
+    def read_cookies(self):
+        """Cookies ze souboru, soubor se čte před každou kontrolou, ať jde vyměnit bez restartu."""
+        try:
+            with open(self.cookies_file, encoding='utf-8') as file:
+                cookies = parse_cookies(file.read())
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, KeyError) as e:
+            self.logger.error(f"Cookies file {self.cookies_file} unreadable: {e}")
+            return []
+        if not cookies:
+            self.logger.error(f"No facebook.com cookies in {self.cookies_file}")
+        return cookies
+
+    def save_cookies(self):
+        """Uloží cookies, které Facebook během návštěvy obnovil, přihlášení tak vydrží déle."""
+        fresh = [c for c in self.driver.get_cookies() if _is_facebook(c.get('domain', ''))]
+        tmp = self.cookies_file + '.tmp'
+        try:
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as file:
+                json.dump(fresh, file)
+            os.replace(tmp, self.cookies_file)
+        except OSError as e:
+            self.logger.warning(f"Could not save refreshed cookies: {e}")
+
+    def log_in(self, cookies):
+        # cookie jde přidat jen na stránce její domény, robots.txt je nejlehčí stránka facebook.com
+        self.driver.get('https://www.facebook.com/robots.txt')
+        for cookie in cookies:
+            try:
+                self.driver.add_cookie(cookie)
+            except Exception as e:
+                self.logger.debug(f"Cookie {cookie['name']} rejected: {e}")
+
+    def logged_in(self):
+        return self.driver.get_cookie('c_user') is not None and not LOGIN_URL.search(self.driver.current_url)
+
+    def count_cards(self):
+        links = self.driver.find_elements(By.CSS_SELECTOR, 'a[href^="/marketplace/item/"]')
+        return len({ITEM_HREF.match(href).group(1) for link in links
+                    if (href := urlparse(link.get_attribute('href') or '').path) and ITEM_HREF.match(href)})
+
+    def scroll_results(self):
+        """Odscrolluje výsledky a po každém scrollu počká, až Facebook donačte další karty."""
+        start = cards = self.count_cards()
+        scrolls = 0
+        for scrolls in range(1, SCROLL_PAGES + 1):
+            self.driver.execute_script('window.scrollTo(0, document.body.scrollHeight)')
+            try:
+                WebDriverWait(self.driver, SCROLL_WAIT).until(lambda _: self.count_cards() > cards)
+            except TimeoutException:
+                break  # nic dalšího se nenačetlo, konec výsledků
+            cards = self.count_cards()
+        self.logger.info(f"Scrolled {scrolls}x, cards {start} -> {cards}")
+
+    def load_results(self, url):
+        """Načte stránku hledání a počká na karty inzerátů."""
+        self.driver.get(url)
+        time.sleep(5)
+        self.dismiss_cookie_banner()
+        try:
+            WebDriverWait(self.driver, 20).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, 'a[href^="/marketplace/item/"]'))
+            )
+        except TimeoutException:
+            self.logger.warning(f"No listings appeared on {url} within 20 s")
+        time.sleep(3)  # dočtení zbylých karet
+
     def get_page_content(self, url):
         """
         Fetches the page content using Selenium.
@@ -426,17 +550,23 @@ class fbRssAdMonitor:
             str: The HTML content of the page, or None if an error occurred.
         """
         try:
+            cookies = self.read_cookies()
+            if cookies:
+                self.log_in(cookies)
             self.logger.info(f"Requesting {url}")
-            self.driver.get(url)
-            time.sleep(5)
-            self.dismiss_cookie_banner()
-            try:
-                WebDriverWait(self.driver, 20).until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, 'a[href^="/marketplace/item/"]'))
-                )
-            except TimeoutException:
-                self.logger.warning(f"No listings appeared on {url} within 20 s")
-            time.sleep(3)  # dočtení zbylých karet
+            self.load_results(url)
+            if not cookies:
+                self.session = 'anonymous'
+            elif self.logged_in():
+                self.session = 'ok'
+                self.scroll_results()
+                self.save_cookies()
+            else:
+                self.session = 'expired'
+                self.logger.error("Facebook login expired, needs verification or lost Marketplace; "
+                                  f"fetching without account. Export fresh cookies to {self.cookies_file}")
+                self.driver.delete_all_cookies()
+                self.load_results(url)  # bez účtu Facebook ukáže aspoň prvních ~24 inzerátů
             return self.driver.page_source
         except Exception as e:
             self.logger.error(f"An error occurred while fetching page content: {e}")
@@ -490,7 +620,8 @@ class fbRssAdMonitor:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (ad['url'], ad['ad_id'], ad['title'], ad['price'], ad['original_price'],
                  ad['location'], now, now, ad.get('listed_at'), int(ad.get('is_sold', False)),
-                 int(ad.get('is_pending', False)), ad.get('delivery'), ad.get('price_amount'), ad.get('image')))
+                 int(ad.get('is_pending', False)), ad.get('delivery'), ad.get('price_amount'),
+                 ad.get('image')))
             if cursor.rowcount:
                 new += 1
                 self.logger.info(f"New ad detected: {ad['title']} ({ad['price']})")
@@ -531,7 +662,7 @@ class fbRssAdMonitor:
                     continue
                 ads = self.extract_ad_details(content, url)
                 new = self.store_ads(conn, ads)
-                self.logger.info(f"{url}: {len(ads)} ads on page, {new} new")
+                self.logger.info(f"{url}: {len(ads)} ads on page, {new} new, session {self.session}")
                 time.sleep(2)
         except sqlite3.DatabaseError as e:
             self.logger.error(f"Database error: {e}")
@@ -583,6 +714,8 @@ class fbRssAdMonitor:
                 except ValueError as e:
                     self.logger.error(f"Error parsing date from the database: {e}")
             self.rss_feed.lastBuildDate = datetime.now(timezone.utc)
+            # macwatch podle toho ohlásí vypršelé přihlášení
+            self.rss_feed.description = f"Facebook Marketplace ads, session: {self.session}"
         except sqlite3.DatabaseError as e:
             self.logger.error(f"Database error while generating RSS feed: {e}")
         except Exception as e:

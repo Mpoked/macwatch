@@ -14,3 +14,5 @@ services:
     volumes:
       - ./data:/app/config
     shm_size: 512m
+    # PID 1 je python a nesklízí zombie po Firefoxu, po ~10 dnech dojde pids limit
+    init: true

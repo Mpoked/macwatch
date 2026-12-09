@@ -11,7 +11,7 @@ pro projekt macwatch. Ověřeno proti stránce Marketplace v září 2026 bez p�
 | 4 | Čeká na natvrdo zapsanou třídu `div.x78zum5...`, která se mění. | Čeká na odkaz `/marketplace/item/`, po 20 s vrátí stránku i tak. |
 | 5 | První kontrola až po `refresh_interval_minutes`. | První kontrola hned po startu. |
 | 6 | `guid` je MD5 z URL. | `guid` je číselné ID inzerátu z Facebooku. |
-| 7 | Titulek a cena slepené v jednom poli, lokalita se zahazuje. | `title` je čistý titulek, `description` má řádky `price:`, `price_amount:`, `original_price:`, `location:`, `listed_at:` (čas vložení na Facebooku), `delivery:`, `image:` (odkaz na fotku, platí jen pár dní), a jen když platí `is_sold: true` a `is_pending: true`. |
+| 7 | Titulek a cena slepené v jednom poli, lokalita se zahazuje. | `title` je čistý titulek, `description` má řádky `price:`, `price_amount:`, `original_price:`, `location:`, `listed_at:` (čas vložení na Facebooku), `delivery:`, a jen když platí `is_sold: true` a `is_pending: true`. |
 | 8 | `/rss` vrací jen položky od posledního dotazu, nepovedené čtení je ztratí. | `/rss` vrací inzeráty viděné za posledních 7 dní, nejnovější první. Duplicity řeší čtenář podle `guid`. |
 | 9 | `pubDate` je vždy prázdné (`local_time` nic nevrací). | `pubDate` je čas prvního spatření. |
 | 10 | Databáze leží v kontejneru a zmizí s ním. | Cesta z `DB_FILE`, výchozí v mountovaném `/app/config`. Chybějící sloupce se doplní. |
@@ -19,6 +19,21 @@ pro projekt macwatch. Ověřeno proti stránce Marketplace v září 2026 bez p�
 | 12 | Dočasné profily Firefoxu se nemažou (upstream issue „temp files are never purged“). | Po každé kontrole se smažou `rust_mozprofile*`. |
 | 13 | `output.html` se přepisuje při každé kontrole. | Jen když je nastavené `SAVE_HTML=/cesta`. |
 | 14 | Změna configu vyžaduje restart. | Před každou kontrolou se config načte znovu, pokud se změnil (adresy, filtry, interval, nejméně 15 min). Upravuje ho dashboard macwatch. |
+
+| 15 | Bez přihlášení Facebook ukáže jen první várku výsledků (kolem 10 u hledání za poslední den). | Volitelné přihlášení cookies z `COOKIES_FILE` (výchozí `/app/config/cookies.json`). Přihlášený scraper odscrolluje `SCROLL_PAGES` stránek (výchozí 4) a obnovené cookies uloží zpět. Stav přihlášení (`session: anonymous/ok/expired`) je v popisu kanálu RSS, macwatch vypršení ohlásí na Discord. |
+
+## Přihlášení vedlejším účtem
+
+Používej jen vedlejší účet, Facebook může účet za automatizaci omezit.
+
+1. Ve Firefoxu se přihlas vedlejším účtem a doplňkem Cookie-Editor (Export, JSON)
+   nebo cookies.txt ulož cookies pro facebook.com.
+2. Nahraj je do `data/cookies.json` (formát se pozná sám). Soubor čte kontejner,
+   musí být pro něj čitelný: `chmod 644 data/cookies.json`. `data/` se do image nekopíruje.
+3. Restart není potřeba, cookies se načtou při další kontrole. V logu hledej `session ok`.
+4. Když se v logu objeví `session expired` (nebo přijde varování na Discord), přihlas se
+   v prohlížeči znovu a cookies vyexportuj znovu. Z prohlížeče se po exportu neodhlašuj,
+   odhlášení cookies zneplatní.
 
 ## URL hledání
 
